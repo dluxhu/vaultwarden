@@ -1,0 +1,290 @@
+name: Fork release
+run-name: Fork release ${{ inputs.version }}${{ inputs.publish && ', publish' || '' }}
+permissions: {}
+
+# Builds, tests and publishes a release of this fork, see docs/fork/PATCHES.md. Only started by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version, such as 1.38.0-dlux.1
+        required: true
+      web-vault:
+        description: The commit of dluxhu/vw_web_builds to build the web vault from
+        required: true
+      ref:
+        description: The server's branch, tag or commit. Empty for the tag of the version
+        default: ''
+      publish:
+        description: Publish the image and the GitHub release. Needs the tag of the version
+        type: boolean
+        default: false
+
+concurrency:
+  group: fork-release-${{ inputs.version }}
+  cancel-in-progress: ${{ !inputs.publish }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  IMAGE: ghcr.io/dluxhu/vaultwarden
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.plan.outputs.commit }}
+      web-vault-version: ${{ steps.plan.outputs.web-vault-version }}
+      old-version: ${{ steps.plan.outputs.old-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || format('refs/tags/{0}', inputs.version) }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          WEB_VAULT: ${{ inputs.web-vault }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-dlux\.[0-9]+$ ]] || { echo "::error::Not a version of this fork"; exit 1; }
+          [[ "${WEB_VAULT}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::The web vault needs a full commit id"; exit 1; }
+          commit="$(git rev-parse HEAD)"
+          if [[ "${PUBLISH}" = true && "$(git rev-parse "refs/tags/${VERSION}^{commit}")" != "${commit}" ]]; then
+            echo "::error::Only the commit of the tag ${VERSION} can be published"
+            exit 1
+          fi
+          # The newest upstream release before the one this is based on
+          old="$(git tag --list | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | grep -B1 -xF "${VERSION%-dlux.*}" | head -n1)"
+          {
+            echo "commit=${commit}"
+            echo "old-version=${old}"
+            sed -n 's/^vault_version: "v\(.*\)"$/web-vault-version=\1/p' docker/DockerSettings.yaml
+          } | tee -a "${GITHUB_OUTPUT}"
+
+  checks:
+    name: Checks
+    needs: plan
+    permissions:
+      contents: read
+    uses: ./.github/workflows/fork-ci.yml
+    with:
+      ref: ${{ needs.plan.outputs.commit }}
+
+  web-vault:
+    name: Web vault
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      WEB_VAULT_VERSION: ${{ needs.plan.outputs.web-vault-version }}
+    steps:
+      - name: Look for an earlier build of this commit
+        id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bw_web_vault.tar.gz
+          key: web-vault-${{ inputs.web-vault }}-${{ env.WEB_VAULT_VERSION }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          repository: dluxhu/vw_web_builds
+          ref: ${{ inputs.web-vault }}
+          path: clients
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          node-version-file: clients/.nvmrc
+          cache: npm
+          cache-dependency-path: clients/package-lock.json
+      # The same steps as in https://github.com/dani-garcia/bw_web_builds
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          cd clients
+          npm ci
+          npm run dist:oss:selfhost --workspace @bitwarden/web-vault
+          printf '{"version":"%s"}' "${WEB_VAULT_VERSION}" > apps/web/build/vw-version.json
+          mv apps/web/build ../web-vault
+          cd ..
+          tar --create --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git -C clients log -1 --format=%ct)" web-vault |
+            gzip --no-name > bw_web_vault.tar.gz
+      - name: Checksum
+        run: sha256sum bw_web_vault.tar.gz | tee bw_web_vault.tar.gz.sha256 "${GITHUB_STEP_SUMMARY}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-vault
+          path: bw_web_vault.tar.gz*
+          if-no-files-found: error
+
+  image:
+    name: Image
+    needs: [plan, web-vault]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          path: server
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-vault
+      - id: web-vault
+        run: |
+          sha256sum --check bw_web_vault.tar.gz.sha256
+          mkdir vault
+          tar -xzf bw_web_vault.tar.gz -C vault
+          echo "sha256=$(cut -d' ' -f1 bw_web_vault.tar.gz.sha256)" >> "${GITHUB_OUTPUT}"
+          # It changes with each checkout, and would make the build cache useless. VW_VERSION replaces it
+          rm -rf server/.git
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: server
+          file: server/docker/Dockerfile.alpine
+          platforms: linux/amd64
+          # Replaces the image with upstream's web vault
+          build-contexts: |
+            vault=./vault
+          build-args: |
+            VW_VERSION=${{ inputs.version }}
+          tags: ${{ env.IMAGE }}:${{ inputs.version }}
+          labels: |
+            org.opencontainers.image.title=Vaultwarden
+            org.opencontainers.image.description=Vaultwarden with the patches of this fork
+            org.opencontainers.image.licenses=AGPL-3.0-only
+            org.opencontainers.image.source=https://github.com/dluxhu/vaultwarden
+            org.opencontainers.image.revision=${{ needs.plan.outputs.commit }}
+            org.opencontainers.image.version=${{ inputs.version }}
+            io.github.dluxhu.web-vault.revision=${{ inputs.web-vault }}
+            io.github.dluxhu.web-vault.sha256=${{ steps.web-vault.outputs.sha256 }}
+          provenance: false
+          outputs: type=docker,dest=${{ github.workspace }}/image.tar
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image
+          path: image.tar
+          if-no-files-found: error
+          retention-days: 7
+
+  browser:
+    name: Update and browser tests
+    needs: [plan, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    services:
+      postgresql:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: warden
+          POSTGRES_PASSWORD: warden
+          POSTGRES_DB: warden
+        ports: ["5433:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 30
+    defaults:
+      run:
+        working-directory: playwright
+    env:
+      OLD_IMAGE: docker.io/vaultwarden/server:${{ needs.plan.outputs.old-version }}-alpine
+      NEW_IMAGE: ghcr.io/dluxhu/vaultwarden:${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: playwright/package-lock.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+          path: playwright
+      - name: Set up
+        run: |
+          docker pull --quiet "${OLD_IMAGE}" &
+          npm ci
+          npx playwright install --with-deps --only-shell chromium
+          docker load --input image.tar
+          mkdir ssl
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext subjectAltName=IP:127.0.0.1 \
+            -keyout ssl/localhost.key -out ssl/localhost.crt
+          chmod a+r ssl/*
+          wait
+      - name: Test
+        run: npx playwright test --config fork/playwright.config.ts
+      - name: Server log
+        if: ${{ failure() }}
+        run: docker logs vaultwarden 2>&1 | tail -n 200
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() }}
+        with:
+          name: browser-report
+          path: |
+            playwright/playwright-report
+            playwright/test-results
+          retention-days: 7
+
+  publish:
+    name: Publish
+    if: ${{ inputs.publish }}
+    needs: [plan, checks, image, browser]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # Creates the GitHub release
+      packages: write # Pushes the image
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-vault
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push the tested image
+        run: |
+          if docker manifest inspect "${IMAGE}:${VERSION}" > /dev/null 2>&1; then
+            echo "::error::${IMAGE}:${VERSION} exists already"
+            exit 1
+          fi
+          docker load --input image.tar
+          docker push "${IMAGE}:${VERSION}"
+          docker image inspect --format '{{index .RepoDigests 0}}' "${IMAGE}:${VERSION}" | tee digest.txt
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          WEB_VAULT: ${{ inputs.web-vault }}
+        run: |
+          {
+            echo "Vaultwarden ${VERSION%-dlux.*} with the patches of this fork, for linux/amd64 (Alpine)."
+            echo
+            echo "- Image: \`$(cat digest.txt)\`"
+            echo "- Web vault: [\`${WEB_VAULT}\`](https://github.com/dluxhu/vw_web_builds/commit/${WEB_VAULT})"
+            echo "- SHA-256 of \`bw_web_vault.tar.gz\`: \`$(cut -d' ' -f1 bw_web_vault.tar.gz.sha256)\`"
+          } | tee notes.md "${GITHUB_STEP_SUMMARY}"
+          gh release create "${VERSION}" --verify-tag --title "${VERSION}" --notes-file notes.md \
+            bw_web_vault.tar.gz bw_web_vault.tar.gz.sha256
