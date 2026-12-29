@@ -23,6 +23,7 @@ use crate::{
             Send, SendAuthType, SendFileId, SendId, SendItemData, SendType, UserId,
         },
     },
+    ratelimit,
     util::{NumberOrString, save_temp_file},
 };
 
@@ -69,6 +70,7 @@ pub async fn purge_sends(pool: DbPool) {
     debug!("Purging sends");
     if let Ok(conn) = pool.get().await {
         PendingSendAuthenticator::delete_expired(&conn).await.ok();
+        ratelimit::clean_up_send_authenticator();
 
         // Like upstream's `DeleteSendsJob`, the deletions are logged, as done by the server
         let mut sends = Send::find_by_past_deletion_date(&conn).await;

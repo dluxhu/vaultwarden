@@ -97,6 +97,7 @@ fn decode_base32(text: &str) -> Vec<u8> {
     for c in text.bytes() {
         let value = match c {
             b'a'..=b'z' => c - b'a',
+            b'A'..=b'Z' => c - b'A',
             b'2'..=b'7' => c - b'2' + 26,
             _ => continue,
         };
@@ -152,6 +153,7 @@ mod tests {
             ("xvdsfasdfasdasdghsgsdfg", "403786"),
             ("KAKFJWOSFJ12NWL", "093430"),
             ("otpauth://totp/test-account?secret=WQIQ25BRKZYCJVYP", "194506"),
+            ("otpauth://totp/test-account?secret=%57QIQ25BRKZYCJVYP", "194506"),
         ] {
             let totp = Totp::parse(text).unwrap();
             assert_eq!(totp.code(1_672_531_200), code, "{text}");

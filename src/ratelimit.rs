@@ -27,7 +27,7 @@ static LIMITER_UNAUTHENTICATED: LazyLock<Limiter> = LazyLock::new(|| {
     )
 });
 
-/// Per Send and address. A page that shows a code for two minutes asks about five times.
+/// Per Send and address. A page shows codes for two minutes, and asks for each one: 12 times for the shortest period.
 static LIMITER_SEND_AUTHENTICATOR: LazyLock<Limiter<(SendId, IpAddr)>> = LazyLock::new(|| {
     let quota = Quota::with_period(Duration::from_secs(5)).expect("Non-zero send authenticator ratelimit seconds");
     RateLimiter::keyed(quota.allow_burst(NonZeroU32::new(20).expect("Non-zero send authenticator ratelimit burst")))
@@ -67,4 +67,9 @@ pub fn check_limit_send_authenticator(send_id: &SendId, ip: &IpAddr) -> Result<(
             err_code!("Too many requests", 429);
         }
     }
+}
+
+/// Forgets the Sends and addresses that didn't ask recently.
+pub fn clean_up_send_authenticator() {
+    LIMITER_SEND_AUTHENTICATOR.retain_recent();
 }
