@@ -10,11 +10,15 @@ import * as utils from '../global-utils';
 import { createAccount, logUser } from '../tests/setups/user';
 import {
     HIDDEN,
+    RECIPIENT,
     SHARING,
+    clipboard,
     codeField,
     createLogin,
     createTextSend,
     expectCode,
+    linkDialog,
+    linkField,
     openAsRecipient,
     openShareDrawer,
     query,
@@ -115,6 +119,68 @@ test('An account on the new version', async ({ page }) => {
     for (const { user, securityVersion } of Object.values(accounts)) {
         expect(versions).toContainEqual({ email: user.email, security_version: securityVersion });
     }
+});
+
+test('A new link stays on the screen until the user closes it', async ({ browser, page }) => {
+    const texts: string[] = [];
+    page.on('request', (request) => texts.push(request.url(), request.postData() ?? ''));
+    page.on('console', (message) => texts.push(message.text()));
+    await logUser(test, page, accounts.v2.user);
+    await createLogin(page, 'Shared with a dialog');
+    const dialog = linkDialog(page);
+    const share = page.locator('#share-item-drawer_button_copy-link');
+    const copy = dialog.getByRole('button', { name: 'Copy link' });
+
+    await openShareDrawer(page, 'Shared with a dialog');
+    await share.press('Enter');
+    await expect(linkField(page)).toHaveValue(/\/#\/send\/./);
+    const url = await linkField(page).inputValue();
+    expect(await clipboard(page)).toBe(url);
+    await expect(linkField(page)).toHaveAttribute('readonly');
+    await expect(dialog.getByRole('heading', { name: 'Share via link' })).toBeFocused();
+    await expect(dialog.getByRole('status')).toHaveText('Link saved and copied to clipboard');
+    await expect(dialog).toContainText("The recipients don't get an email with this link");
+    await expect(dialog).toContainText('for the next 7 days');
+    await expect(dialog).toContainText(RECIPIENT);
+    await screenshots(page, 'share-link-dialog');
+
+    await test.step('Copy with the keyboard', async () => {
+        await page.evaluate(() => navigator.clipboard.writeText(''));
+        await copy.press('Enter');
+        await expect(dialog.getByRole('status')).toHaveText('Link copied to clipboard');
+        expect(await clipboard(page)).toBe(url);
+        await expect(copy).toBeFocused();
+    });
+
+    await test.step('Escape closes it, and the focus returns', async () => {
+        await page.keyboard.press('Escape');
+        await expect(dialog).toHaveCount(0);
+        await expect(share).toBeFocused();
+    });
+
+    await test.step('The key of the link is nowhere else', async () => {
+        const key = url.split('/').pop();
+        const stored = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]));
+        expect(texts.join('\n').includes(key)).toBe(false);
+        expect(stored.includes(key)).toBe(false);
+    });
+
+    await test.step('The link works', async () => {
+        const recipient = await openAsRecipient(browser, url);
+        await expect(recipient.getByTestId('copy-password')).toBeVisible();
+    });
+
+    await test.step('It never claims a copy that failed', async () => {
+        await page.evaluate(() => {
+            document.execCommand = () => false;
+        });
+        await page.locator('#share-item-form_textarea_emails').fill(RECIPIENT);
+        await share.click();
+        await expect(linkField(page)).toHaveValue(/\/#\/send\/./);
+        await expect(dialog.getByRole('status')).toHaveText('');
+        await copy.click();
+        await expect(dialog.getByRole('status')).toHaveText('Failed to copy share link to clipboard');
+    });
 });
 
 for (const [version, { user, refusal, totp, otp }] of Object.entries(accounts)) {

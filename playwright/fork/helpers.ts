@@ -108,6 +108,11 @@ export async function openShareDrawer(page: Page, name: string) {
     await page.locator('#share-item-form_textarea_emails').fill(RECIPIENT);
 }
 
+/** The dialog that shows a new link */
+export const linkDialog = (page: Page) => page.getByRole('dialog', { name: 'Share via link' });
+export const linkField = (page: Page) => linkDialog(page).getByRole('textbox', { name: 'Send link' });
+export const clipboard = (page: Page) => page.evaluate(() => navigator.clipboard.readText());
+
 /** Shares an entry with the recipient and returns the link. */
 export async function share(page: Page, name: string, oneTime = false): Promise<string> {
     return await test.step(`Share ${name}`, async () => {
@@ -117,9 +122,12 @@ export async function share(page: Page, name: string, oneTime = false): Promise<
         }
         await page.evaluate(() => navigator.clipboard.writeText(''));
         await page.locator('#share-item-drawer_button_copy-link').click();
-        const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
-        await expect.poll(clipboard).toContain('/#/send/');
-        return await clipboard();
+        await expect(linkField(page)).toHaveValue(/\/#\/send\/./);
+        const url = await linkField(page).inputValue();
+        expect(await clipboard(page)).toBe(url);
+        await linkDialog(page).locator('#share-link-dialog_button_close').click();
+        await expect(linkDialog(page)).toHaveCount(0);
+        return url;
     });
 }
 

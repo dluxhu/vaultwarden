@@ -19,6 +19,14 @@ The fork adds the patches below to the stable releases of [Vaultwarden](https://
 2. `dlux/send-authenticator` - ours: the server calculates the authenticator codes of a shared login (#2). Stacked on `dlux/item-sends`. Not offered upstream. Needs the branch of the same name in dluxhu/vw_web_builds.
 3. `dlux/fork-setup` - fork only: this file, the front page, the checks and the release workflow (#3).
 
+## Web vault
+
+These branches are in dluxhu/vw_web_builds. Their base is `upstream-stable` there, the commit that upstream's web vault release was built from.
+
+- `dlux/send-authenticator` - ours: the web vault part of the server's branch of the same name. Not offered upstream.
+- `dlux/share-link-dialog` - ours: a dialog shows the new link after an entry is shared (dluxhu/vw_web_builds#1). Needs only Item Sends. Not offered upstream.
+- `dlux/next` - both, merged. The next release takes its commit as `<commit>`. After a change to one of the two, merge it into `dlux/next`.
+
 ## Follow a new upstream release
 
 1. Fast-forward `main` to upstream's `main`, and `upstream-stable` to the new tag. Push both and the tag.
