@@ -95,12 +95,14 @@ async function query(sql: string, ...params: unknown[]): Promise<any[]> {
     }
 }
 
-async function createLogin(page: Page, name: string, totp?: string) {
+async function createLogin(page: Page, name: string, totp?: string, onlyTotp = false) {
     await test.step(`Create the login ${name}`, async () => {
         await page.getByRole('button', { name: /^(Add|New) item$/ }).click();
         await page.getByRole('textbox', { name: 'Item name * (required)' }).fill(name);
-        await page.getByRole('textbox', { name: 'Username' }).fill('someone');
-        await page.getByRole('textbox', { name: 'Password' }).fill('Entry password');
+        if (!onlyTotp) {
+            await page.getByRole('textbox', { name: 'Username' }).fill('someone');
+            await page.getByRole('textbox', { name: 'Password' }).fill('Entry password');
+        }
         if (totp) {
             await page.locator('input[formcontrolname="totp"]').fill(totp);
         }
@@ -173,6 +175,17 @@ async function expectCode(page: Page, otp: OTPAuth.TOTP, previous?: string): Pro
     const valid = [now - 5_000, now].map((timestamp) => otp.generate({ timestamp }));
     expect(valid).toContain(code.replace(' ', ''));
     return code;
+}
+
+/** Takes pictures of the page in both themes, for a person to look at. */
+async function screenshots(page: Page, name: string) {
+    for (const theme of ['light', 'dark']) {
+        await page.evaluate((theme) => {
+            document.documentElement.classList.remove('theme_light', 'theme_dark');
+            document.documentElement.classList.add(`theme_${theme}`);
+        }, theme);
+        await page.screenshot({ path: `screenshots/${name}-${theme}.png`, fullPage: true });
+    }
 }
 
 test.beforeAll(async () => {
@@ -256,6 +269,7 @@ for (const [version, { user, refusal, totp, otp }] of Object.entries(accounts)) 
         await expect(recipient.getByText(FIELD)).toHaveCount(0);
         await expect(recipient.getByText('Authenticator key')).toHaveCount(0);
         expect(codeRequests).toHaveLength(0);
+        await screenshots(recipient, `${version}-hidden`);
 
         await test.step('The link opened its only time', async () => {
             const second = await (await browser.newContext()).newPage();
@@ -267,6 +281,7 @@ for (const [version, { user, refusal, totp, otp }] of Object.entries(accounts)) 
             await toggle(recipient).click();
             const first = await expectCode(recipient, otp);
             await expect(recipient.getByTestId('send-authenticator-remaining')).toBeVisible();
+            await screenshots(recipient, `${version}-revealed`);
             await expectCode(recipient, otp, first);
             await toggle(recipient).click();
             await expect(codeField(recipient)).toHaveValue(HIDDEN);
@@ -305,6 +320,15 @@ for (const [version, { user, refusal, totp, otp }] of Object.entries(accounts)) 
         });
         await expect(codeField(recipient)).toHaveValue(HIDDEN);
         expect(await query('SELECT 1 FROM sends_authenticator WHERE send_uuid = $1', id)).toHaveLength(0);
+    });
+
+    test(`${version}: a login that has only an authenticator`, async ({ browser, page }) => {
+        await logUser(test, page, user);
+        await createLogin(page, 'Only authenticator', totp, true);
+        const recipient = await openAsRecipient(browser, await share(page, 'Only authenticator'));
+        await toggle(recipient).click();
+        await expectCode(recipient, otp);
+        await screenshots(recipient, `${version}-only-authenticator`);
     });
 
     test(`${version}: a login without an authenticator`, async ({ browser, page }) => {

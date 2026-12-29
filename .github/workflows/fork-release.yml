@@ -231,6 +231,12 @@ jobs:
           wait
       - name: Test
         run: npx playwright test --config fork/playwright.config.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: screenshots
+          path: playwright/screenshots
+          retention-days: 7
       - name: Server log
         if: ${{ failure() }}
         run: docker logs vaultwarden 2>&1 | tail -n 200
