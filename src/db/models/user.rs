@@ -516,6 +516,7 @@ impl User {
         }
 
         super::Send::delete_all_by_user(&self.uuid, conn).await?;
+        super::PendingSendAuthenticator::delete_all_by_user(&self.uuid, conn).await?;
         EmergencyAccess::delete_all_by_user(&self.uuid, conn).await?;
         EmergencyAccess::delete_all_by_grantee_email(&self.email, conn).await?;
         Membership::delete_all_by_user(&self.uuid, conn).await?;
