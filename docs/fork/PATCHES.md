@@ -35,5 +35,13 @@ If upstream pull request 7783 got new commits, take them over into `dlux/item-se
 2. `docs/fork/build-release.sh` makes the branch `release/<version>` with one commit per patch, the tag and `release/latest`. It pushes nothing, and prints the push commands.
 3. After the push: `gh workflow run fork-release.yml -f version=<version> -f web-vault=<commit> -f publish=true`
 
-The workflow runs all checks, updates a server with data from the previous upstream release to the new image, and goes through sharing in a browser (`playwright/fork`). Then it pushes that same image to `ghcr.io/dluxhu/vaultwarden:<version>` and creates the GitHub release with the web vault and its checksum.
+The workflow runs all checks and these browser tests (`playwright/fork`), all on PostgreSQL:
+
+- update a server with data from the previous upstream release, and go through sharing;
+- switch from the official image of the same version to ours and back, and compare every row and file;
+- upstream's own browser tests, on the official image and on ours.
+
+After a change to these tests, `gh workflow run fork-browser.yml` runs them on the image of an earlier run.
+
+At the end, the release workflow pushes the tested image to `ghcr.io/dluxhu/vaultwarden:<version>` and creates the GitHub release with the web vault and its checksum.
 Upstream's own release, cleanup and scheduled workflows are disabled in this fork.

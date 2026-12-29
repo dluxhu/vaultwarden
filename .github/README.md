@@ -11,7 +11,7 @@ It has no connection to Vaultwarden or Bitwarden. Report problems with this fork
 ## Use it
 
 Each [release](https://github.com/dluxhu/vaultwarden/releases) lists its image, for linux/amd64 and based on Alpine: `ghcr.io/dluxhu/vaultwarden:<version>`.
-There is no `latest` tag. Vaultwarden's own [documentation](https://github.com/dani-garcia/vaultwarden/wiki) applies. Make a backup before you switch, because the patches change the database.
+There is no `latest` tag. Vaultwarden's own [documentation](https://github.com/dani-garcia/vaultwarden/wiki) applies.
 
 Sharing entries needs SMTP and this setting:
 
@@ -19,7 +19,23 @@ Sharing entries needs SMTP and this setting:
 EXPERIMENTAL_CLIENT_FEATURE_FLAGS=pm-34203-temporary-item-sharing
 ```
 
+Add it to the list, separated by a comma, if you have other flags there. If you saved settings on the admin page, change it there, because those win. Without this setting, the image behaves like the official one.
+
 Share logins from the web vault. The server refuses to share a login from another app when it has an authenticator, or when the server can't tell.
+
+## Switch from the official image and back
+
+Make a backup of the database and the data folder first. Then replace the image; the settings and the data stay. On its first start, the image adds two tables to the database and leaves the others as they are (on MySQL and MariaDB, it also makes the column `sends.data` larger).
+
+The official image of the same version works on that database again. Before you go back, delete the shared entries, in the web vault under Send or all at once with this SQL statement:
+
+```sql
+DELETE FROM sends WHERE atype = 2;
+```
+
+The official version can't handle them: its Send page stays empty for an account that has one, and a mobile app may fail to sync.
+
+Each release is tested this way on PostgreSQL 17, with accounts, entries, attachments, an organization and text Sends.
 
 ## Maintenance
 

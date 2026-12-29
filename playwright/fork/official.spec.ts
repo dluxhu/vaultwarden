@@ -34,7 +34,6 @@ const accounts = { v1: users.user1, v2: users.user2 };
 /** What each account has, by the image that it was created on */
 const entries: Record<string, string[]> = { v1: [], v2: [] };
 const textSends: { url: string; text: string }[] = [];
-const itemSends: string[] = [];
 
 interface Data {
     columns: string;
@@ -209,36 +208,39 @@ test('Our image without the setting behaves like the official one', async ({ bro
     await addData(page, 'v2', 'Ours v2');
 });
 
-test('Our image with the setting', async ({ browser, page }) => {
-    expect(await switchTo(browser, process.env.NEW_IMAGE, SHARING)).toEqual([]);
-    await expectData(browser, page);
+/** Shares an entry of each account, and opens the links. */
+async function shareEntries(browser: Browser, page: Page) {
     for (const [version, account] of Object.entries(accounts)) {
         await logUser(test, page, account);
-        // Both stay in the database for the way back
-        itemSends.push(await share(page, `Ours ${version}`));
-        const recipient = await openAsRecipient(browser, itemSends.at(-1));
+        const recipient = await openAsRecipient(browser, await share(page, `Ours ${version}`));
         await toggle(recipient).click();
         await expectCode(recipient, otp);
     }
+}
+
+test('Our image with the setting', async ({ browser, page }) => {
+    expect(await switchTo(browser, process.env.NEW_IMAGE, SHARING)).toEqual([]);
+    await expectData(browser, page);
+    await shareEntries(browser, page);
 });
 
 test('Back on the official image, with shared entries left', async ({ browser, page }) => {
     // The setting stays, as a forgotten one would
     expect(await switchTo(browser, process.env.OFFICIAL_IMAGE, SHARING)).toEqual([]);
     await expectData(browser, page);
+
+    // The official version lists a shared entry without its data, and its Send page fails on that. The front page of
+    // this fork gives this line for the way back.
+    expect(await query('SELECT 1 FROM sends WHERE atype = 2')).toHaveLength(2);
+    await query('DELETE FROM sends WHERE atype = 2');
+    expect(await query('SELECT 1 FROM sends_authenticator')).toHaveLength(0);
     await addData(page, 'v1', 'Back v1');
     await addData(page, 'v2', 'Back v2');
-    await page.getByRole('link', { name: 'Send' }).click();
-    await page.screenshot({ path: 'screenshots/official-sends.png', fullPage: true });
     await expectData(browser, page);
 });
 
 test('Our image again', async ({ browser, page }) => {
     expect(await switchTo(browser, process.env.NEW_IMAGE, SHARING)).toEqual([]);
     await expectData(browser, page);
-    for (const url of itemSends) {
-        const recipient = await openAsRecipient(browser, url);
-        await toggle(recipient).click();
-        await expectCode(recipient, otp);
-    }
+    await shareEntries(browser, page);
 });
