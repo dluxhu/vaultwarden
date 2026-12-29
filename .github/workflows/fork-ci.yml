@@ -40,12 +40,7 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: .fork
-          persist-credentials: false
-          sparse-checkout: .github/actions
-      - uses: ./.fork/.github/actions/rust-setup
+      - uses: $/.github/actions/rust-setup
         with:
           cache-key: lint
       - name: Format
@@ -78,12 +73,7 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: .fork
-          persist-credentials: false
-          sparse-checkout: .github/actions
-      - uses: ./.fork/.github/actions/rust-setup
+      - uses: $/.github/actions/rust-setup
         with:
           cache-key: test
       - name: All tests, on SQLite

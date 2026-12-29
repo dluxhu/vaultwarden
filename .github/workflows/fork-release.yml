@@ -74,7 +74,7 @@ jobs:
     needs: plan
     permissions:
       contents: read
-    uses: ./.github/workflows/fork-ci.yml
+    uses: $/.github/workflows/fork-ci.yml
     with:
       ref: ${{ needs.plan.outputs.commit }}
 
