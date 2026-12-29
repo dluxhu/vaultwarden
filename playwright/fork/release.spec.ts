@@ -130,6 +130,8 @@ test('A new link stays on the screen until the user closes it', async ({ browser
     const dialog = linkDialog(page);
     const share = page.locator('#share-item-drawer_button_copy-link');
     const copy = dialog.getByRole('button', { name: 'Copy link' });
+    const status = dialog.locator('#share-link-dialog_text_status');
+    const announced = page.locator('.cdk-live-announcer-element');
 
     await openShareDrawer(page, 'Shared with a dialog');
     await share.press('Enter');
@@ -138,7 +140,9 @@ test('A new link stays on the screen until the user closes it', async ({ browser
     expect(await clipboard(page)).toBe(url);
     await expect(linkField(page)).toHaveAttribute('readonly');
     await expect(dialog.getByRole('heading', { name: 'Share via link' })).toBeFocused();
-    await expect(dialog.getByRole('status')).toHaveText('Link saved and copied to clipboard');
+    await expect(status).toHaveText('Link saved and copied to clipboard');
+    await expect(announced).toHaveText('Link saved and copied to clipboard');
+    await expect(announced).not.toHaveAttribute('aria-hidden', 'true');
     await expect(dialog).toContainText("The recipients don't get an email with this link");
     await expect(dialog).toContainText('for the next 7 days');
     await expect(dialog).toContainText(RECIPIENT);
@@ -147,7 +151,8 @@ test('A new link stays on the screen until the user closes it', async ({ browser
     await test.step('Copy with the keyboard', async () => {
         await page.evaluate(() => navigator.clipboard.writeText(''));
         await copy.press('Enter');
-        await expect(dialog.getByRole('status')).toHaveText('Link copied to clipboard');
+        await expect(status).toHaveText('Link copied to clipboard');
+        await expect(announced).toHaveText('Link copied to clipboard');
         expect(await clipboard(page)).toBe(url);
         await expect(copy).toBeFocused();
     });
@@ -158,11 +163,13 @@ test('A new link stays on the screen until the user closes it', async ({ browser
         await expect(share).toBeFocused();
     });
 
-    await test.step('The key of the link is nowhere else', async () => {
+    await test.step('The key of the link is not in a request, the console or the web storage', async () => {
         const key = url.split('/').pop();
+        const base64 = key.replaceAll('-', '+').replaceAll('_', '/');
         const stored = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]));
-        expect(texts.join('\n').includes(key)).toBe(false);
-        expect(stored.includes(key)).toBe(false);
+        for (const text of [...texts, stored]) {
+            expect(text.includes(key) || text.includes(base64)).toBe(false);
+        }
     });
 
     await test.step('The link works', async () => {
@@ -175,11 +182,13 @@ test('A new link stays on the screen until the user closes it', async ({ browser
             document.execCommand = () => false;
         });
         await page.locator('#share-item-form_textarea_emails').fill(RECIPIENT);
+        await page.locator('#share-item-form_checkbox_one-time').check();
         await share.click();
+        await expect(dialog).toContainText('The link can be opened only once, by one of them.');
         await expect(linkField(page)).toHaveValue(/\/#\/send\/./);
-        await expect(dialog.getByRole('status')).toHaveText('');
+        await expect(status).toHaveText('');
         await copy.click();
-        await expect(dialog.getByRole('status')).toHaveText('Failed to copy share link to clipboard');
+        await expect(status).toHaveText('Failed to copy share link to clipboard');
     });
 });
 
