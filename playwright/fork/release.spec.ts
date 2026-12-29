@@ -82,7 +82,7 @@ async function screenshots(page: Page, name: string) {
             document.documentElement.classList.remove('theme_light', 'theme_dark');
             document.documentElement.classList.add(`theme_${theme}`);
         }, theme);
-        await page.screenshot({ path: `screenshots/${name}-${theme}.png`, fullPage: true });
+        await page.screenshot({ path: `screenshots/${name}-${theme}.png`, fullPage: true, animations: 'disabled' });
     }
 }
 
