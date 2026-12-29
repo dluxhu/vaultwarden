@@ -253,11 +253,12 @@ async fn check_item_send(
     if stored_item_id.as_ref() == Some(&item_id) {
         return Ok(());
     }
-    check_can_share_item(&item_id, user_id, conn).await
+    find_shareable_item(&item_id, user_id, conn).await?;
+    Ok(())
 }
 
-/// Whether the user may share this item through an Item Send.
-pub(super) async fn check_can_share_item(item_id: &CipherId, user_id: &UserId, conn: &DbConn) -> EmptyResult {
+/// The item, if the user may share it through an Item Send.
+pub(super) async fn find_shareable_item(item_id: &CipherId, user_id: &UserId, conn: &DbConn) -> ApiResult<Cipher> {
     const SSH_KEY: i32 = 5;
 
     let Some(cipher) = Cipher::find_by_uuid(item_id, conn).await else {
@@ -275,7 +276,7 @@ pub(super) async fn check_can_share_item(item_id: &CipherId, user_id: &UserId, c
     {
         err!("Item not found.")
     }
-    Ok(())
+    Ok(cipher)
 }
 
 fn create_send(data: SendData, user_id: UserId) -> ApiResult<Send> {

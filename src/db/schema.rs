@@ -176,8 +176,7 @@ table! {
 table! {
     sends_authenticator (send_uuid) {
         send_uuid -> Text,
-        iv -> Binary,
-        ciphertext -> Binary,
+        secret -> Binary,
     }
 }
 
@@ -186,8 +185,7 @@ table! {
         user_uuid -> Text,
         device_uuid -> Text,
         item_uuid -> Text,
-        iv -> Binary,
-        ciphertext -> Binary,
+        secret -> Nullable<Binary>,
         expiration_date -> Timestamp,
     }
 }

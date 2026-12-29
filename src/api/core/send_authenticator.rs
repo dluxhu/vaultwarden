@@ -11,7 +11,7 @@ use rocket::serde::json::{Error as JsonError, Json};
 use crate::{
     api::{
         ApiResult, EmptyResult, JsonResult,
-        core::sends::{SEND_INACCESSIBLE_MSG, check_can_share_item},
+        core::sends::{SEND_INACCESSIBLE_MSG, find_shareable_item},
     },
     auth::{ClientIp, Headers, SendAuthenticatorHeaders, SendHeaders, send::generate_send_authenticator_claims},
     config::item_sharing_enabled,
@@ -40,8 +40,10 @@ fn aad(item_id: &CipherId) -> Aad<Vec<u8>> {
     Aad::from(format!("vw-send-authenticator-v1|{}", lower_case(item_id)).into_bytes())
 }
 
-/// The authenticator that this device handed over for the item of the Send. Without one, an entry that has an
-/// authenticator is refused: its secret would be in the sealed item.
+const HAS_AUTHENTICATOR_MSG: &str = "This entry has an authenticator. Share it from the web vault.";
+
+/// What this device handed over for the item of the Send. A login that has an authenticator, or whose data the server
+/// can't read, is refused without it: the sealed item would hold the authenticator secret.
 pub async fn find_pending_authenticator(
     send: &Send,
     headers: &Headers,
@@ -53,20 +55,44 @@ pub async fn find_pending_authenticator(
     let pending =
         PendingSendAuthenticator::find(&headers.user.uuid, &headers.device.uuid, &lower_case(&item_id), conn).await;
     if pending.is_none()
-        && Cipher::find_by_uuid(&item_id, conn).await.is_some_and(|cipher| cipher.may_have_authenticator())
+        && let Some(cipher) = Cipher::find_by_uuid(&item_id, conn).await
     {
-        err!("This entry has an authenticator. Share it from the web vault.")
+        match cipher.has_authenticator() {
+            Some(false) => {}
+            Some(true) => err!(HAS_AUTHENTICATOR_MSG),
+            None => err!("This entry may have an authenticator. Share it from the web vault."),
+        }
     }
     Ok(pending)
 }
 
+/// Without `iv` and `ciphertext` it says that the item has no authenticator.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AuthenticatorData {
     item_id: CipherId,
     version: i32,
-    iv: String,
-    ciphertext: String,
+    iv: Option<String>,
+    ciphertext: Option<String>,
+}
+
+impl AuthenticatorData {
+    /// The IV, then the ciphertext
+    fn secret(&self) -> ApiResult<Option<Vec<u8>>> {
+        let (iv, ciphertext) = match (&self.iv, &self.ciphertext) {
+            (None, None) => return Ok(None),
+            (Some(iv), Some(ciphertext)) => (BASE64.decode(iv.as_bytes()), BASE64.decode(ciphertext.as_bytes())),
+            _ => err!("Invalid authenticator data"),
+        };
+        let (Ok(mut secret), Ok(ciphertext)) = (iv, ciphertext) else {
+            err!("Invalid authenticator data")
+        };
+        if secret.len() != NONCE_LEN || ciphertext.len() <= MAX_TAG_LEN || ciphertext.len() > MAX_CIPHERTEXT_LEN {
+            err!("The authenticator is empty or too large")
+        }
+        secret.extend(ciphertext);
+        Ok(Some(secret))
+    }
 }
 
 #[post("/sends/authenticator", data = "<data>")]
@@ -80,16 +106,13 @@ async fn post_authenticator(data: SecretJson<'_, AuthenticatorData>, headers: He
     if data.version != 1 {
         err!("Unsupported authenticator version")
     }
-    let (Ok(iv), Ok(ciphertext)) = (BASE64.decode(data.iv.as_bytes()), BASE64.decode(data.ciphertext.as_bytes()))
-    else {
-        err!("Invalid authenticator data")
-    };
-    if iv.len() != NONCE_LEN || ciphertext.len() <= MAX_TAG_LEN || ciphertext.len() > MAX_CIPHERTEXT_LEN {
-        err!("The authenticator is empty or too large")
+    let secret = data.secret()?;
+    let cipher = find_shareable_item(&data.item_id, &headers.user.uuid, &conn).await?;
+    if secret.is_none() && cipher.has_authenticator() == Some(true) {
+        err!(HAS_AUTHENTICATOR_MSG)
     }
-    check_can_share_item(&data.item_id, &headers.user.uuid, &conn).await?;
 
-    PendingSendAuthenticator::new(headers.user.uuid, headers.device.uuid, lower_case(&data.item_id), iv, ciphertext)
+    PendingSendAuthenticator::new(headers.user.uuid, headers.device.uuid, lower_case(&data.item_id), secret)
         .save(&conn)
         .await
 }
@@ -153,9 +176,10 @@ async fn post_code(
 fn decrypt(authenticator: SendAuthenticator, item_id: &CipherId, key: &str) -> Option<String> {
     let key = BASE64URL_NOPAD.decode(key.as_bytes()).ok()?;
     let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &key).ok()?);
-    let nonce = Nonce::try_assume_unique_for_key(&authenticator.iv).ok()?;
-    let mut data = authenticator.ciphertext;
-    let secret = key.open_in_place(nonce, aad(item_id), &mut data).ok()?;
+    let mut secret = authenticator.secret;
+    let (iv, ciphertext) = secret.split_at_mut_checked(NONCE_LEN)?;
+    let nonce = Nonce::try_assume_unique_for_key(iv).ok()?;
+    let secret = key.open_in_place(nonce, aad(item_id), ciphertext).ok()?;
     str::from_utf8(secret).ok().map(ToOwned::to_owned)
 }
 
@@ -184,6 +208,7 @@ mod tests {
     const SECRET: &str = "WQIQ25BRKZYCJVYP";
     const KEY: [u8; 32] = [7; 32];
     const REFUSED: &str = "This entry has an authenticator. Share it from the web vault.";
+    const MAYBE_REFUSED: &str = "This entry may have an authenticator. Share it from the web vault.";
 
     struct Server {
         conn: DbConn,
@@ -326,10 +351,11 @@ mod tests {
         // Encrypted with WebCrypto's AES-GCM, with an all-zero key and IV
         let item_id: CipherId = "ABCDEF00-0000-4000-8000-000000000000".to_owned().into();
         assert_eq!(aad(&item_id).as_ref(), b"vw-send-authenticator-v1|abcdef00-0000-4000-8000-000000000000");
+        let mut secret = vec![0; NONCE_LEN];
+        secret.extend(BASE64.decode(b"mfYJbH9VKTxMFJyQ8KXESAojFqhdgPbISaAMPX97ucc=").unwrap());
         let authenticator = SendAuthenticator {
             send_uuid: "send".to_owned().into(),
-            iv: vec![0; 12],
-            ciphertext: BASE64.decode(b"mfYJbH9VKTxMFJyQ8KXESAojFqhdgPbISaAMPX97ucc=").unwrap(),
+            secret,
         };
         let key = BASE64URL_NOPAD.encode(&[0; 32]);
         assert_eq!(decrypt(authenticator, &item_id, &key).as_deref(), Some(SECRET));
@@ -404,7 +430,13 @@ mod tests {
             assert_eq!(server.hand_over(&item, "").await, Status::BadRequest);
             assert_eq!(server.hand_over(&item, &"A".repeat(4096 - 16)).await, Status::Ok);
             assert_eq!(server.hand_over(&item, &"A".repeat(4096 - 15)).await, Status::BadRequest);
-            for (field, value) in [("version", json!(2)), ("iv", json!("AAAA")), ("ciphertext", json!("not base64"))] {
+            for (field, value) in [
+                ("version", json!(2)),
+                ("iv", json!("AAAA")),
+                ("iv", Value::Null),
+                ("ciphertext", json!("not base64")),
+                ("ciphertext", Value::Null),
+            ] {
                 let mut data = sealed(&item.uuid, &item.uuid, SECRET);
                 data[field] = value;
                 assert_eq!(server.post("/authenticator", &server.login, data).await.0, Status::BadRequest);
@@ -462,24 +494,48 @@ mod tests {
                     .await
                     .is_err()
             );
+        });
+    }
 
-            // What counts as an authenticator
-            for (data, has_authenticator) in [
-                (json!({"username": "2.user"}), false),
-                (json!({"totp": null}), false),
-                (json!({"totp": ""}), false),
-                (json!({"Totp": "2.encrypted"}), true),
-                (json!({"format_version": 1}), true),
-            ] {
-                let item = server.item(data).await;
-                if has_authenticator {
-                    refused(&item).await;
-                } else {
-                    let (status, send) = server.create(&item).await;
-                    assert_eq!(status, Status::Ok);
-                    assert_eq!(server.session(&server.find(&send).await).await.0, Status::NotFound);
+    #[test]
+    fn a_login_without_an_authenticator() {
+        run(async |server| {
+            let hand_over_none = async |item: &Cipher| {
+                let data = json!({"itemId": item.uuid, "version": 1, "iv": null, "ciphertext": null});
+                server.post("/authenticator", &server.login, data).await
+            };
+            let create = async |item: &Cipher| {
+                let (status, answer) = server.create(item).await;
+                if status == Status::Ok {
+                    let send = server.find(&answer).await;
+                    assert_eq!(server.session(&send).await.0, Status::NotFound);
+                    return None;
                 }
+                answer["message"].as_str().map(ToOwned::to_owned)
+            };
+
+            for data in [json!({"username": "2.user"}), json!({"totp": null}), json!({"totp": ""})] {
+                assert_eq!(create(&server.item(data).await).await, None);
             }
+            let old_format = server.item(json!({"Totp": "2.encrypted"})).await;
+            assert_eq!(create(&old_format).await.as_deref(), Some(REFUSED));
+            assert_eq!(hand_over_none(&old_format).await.1["message"], REFUSED);
+
+            // Only the web vault can tell for a blob
+            let blob = server.item(json!({"format_version": 1, "envelope": "sealed"})).await;
+            assert_eq!(create(&blob).await.as_deref(), Some(MAYBE_REFUSED));
+            assert_eq!(hand_over_none(&blob).await.0, Status::Ok);
+            assert_eq!(create(&blob).await, None);
+            assert_eq!(create(&blob).await.as_deref(), Some(MAYBE_REFUSED));
+
+            // The last one counts
+            assert_eq!(server.hand_over(&blob, SECRET).await, Status::Ok);
+            assert_eq!(hand_over_none(&blob).await.0, Status::Ok);
+            assert_eq!(create(&blob).await, None);
+            assert_eq!(hand_over_none(&blob).await.0, Status::Ok);
+            assert_eq!(server.hand_over(&blob, SECRET).await, Status::Ok);
+            let send = server.find(&server.create(&blob).await.1).await;
+            assert_eq!(server.code(&server.session_token(&send).await).await.0, Status::Ok);
         });
     }
 

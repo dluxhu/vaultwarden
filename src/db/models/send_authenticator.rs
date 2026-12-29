@@ -18,8 +18,8 @@ use super::{CipherId, DeviceId, Send, SendId, SendType, UserId};
 #[diesel(primary_key(send_uuid))]
 pub struct SendAuthenticator {
     pub send_uuid: SendId,
-    pub iv: Vec<u8>,
-    pub ciphertext: Vec<u8>,
+    /// The IV, then the ciphertext
+    pub secret: Vec<u8>,
 }
 
 impl SendAuthenticator {
@@ -50,33 +50,26 @@ impl SendAuthenticator {
     }
 }
 
-/// An authenticator that a device handed over for the Send it is about to create for this item.
+/// What a device handed over for the Send it is about to create for this item: its authenticator, or that it has none.
 #[derive(Identifiable, Queryable, Insertable, AsChangeset)]
 #[diesel(table_name = sends_authenticator_pending)]
+#[diesel(treat_none_as_null = true)]
 #[diesel(primary_key(user_uuid, device_uuid, item_uuid))]
 pub struct PendingSendAuthenticator {
     pub user_uuid: UserId,
     pub device_uuid: DeviceId,
     pub item_uuid: CipherId,
-    pub iv: Vec<u8>,
-    pub ciphertext: Vec<u8>,
+    pub secret: Option<Vec<u8>>,
     pub expiration_date: NaiveDateTime,
 }
 
 impl PendingSendAuthenticator {
-    pub fn new(
-        user_uuid: UserId,
-        device_uuid: DeviceId,
-        item_uuid: CipherId,
-        iv: Vec<u8>,
-        ciphertext: Vec<u8>,
-    ) -> Self {
+    pub fn new(user_uuid: UserId, device_uuid: DeviceId, item_uuid: CipherId, secret: Option<Vec<u8>>) -> Self {
         Self {
             user_uuid,
             device_uuid,
             item_uuid,
-            iv,
-            ciphertext,
+            secret,
             expiration_date: Utc::now().naive_utc() + TimeDelta::try_minutes(5).unwrap(),
         }
     }
@@ -130,7 +123,7 @@ impl PendingSendAuthenticator {
                     .filter(sends_authenticator_pending::user_uuid.eq(&self.user_uuid))
                     .filter(sends_authenticator_pending::device_uuid.eq(&self.device_uuid))
                     .filter(sends_authenticator_pending::item_uuid.eq(&self.item_uuid))
-                    .filter(sends_authenticator_pending::iv.eq(&self.iv)),
+                    .filter(sends_authenticator_pending::expiration_date.eq(self.expiration_date)),
             )
             .execute(conn)
             .map_res("Error deleting a pending send authenticator")?;
@@ -183,13 +176,14 @@ impl Send {
             }
             SendAuthenticator::delete_by_send(&self.uuid, conn).await?;
             self.save(conn).await?;
-            if let Some(pending) = pending {
-                let authenticator = SendAuthenticator {
-                    send_uuid: self.uuid.clone(),
-                    iv: pending.iv,
-                    ciphertext: pending.ciphertext,
-                };
-                authenticator.save(conn).await?;
+            if let Some(secret) = pending.and_then(|pending| pending.secret) {
+                let send_uuid = self.uuid.clone();
+                SendAuthenticator {
+                    send_uuid,
+                    secret,
+                }
+                .save(conn)
+                .await?;
             }
             Ok(())
         })
