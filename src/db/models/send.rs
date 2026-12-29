@@ -21,7 +21,7 @@ use crate::{
     util::{LowerCase, NumberOrString, format_date},
 };
 
-use super::{Cipher, CipherId, User, UserId};
+use super::{Cipher, CipherId, SendAuthenticator, User, UserId};
 
 #[derive(Identifiable, Queryable, Insertable, AsChangeset, Selectable)]
 #[diesel(table_name = sends)]
@@ -343,6 +343,7 @@ impl Send {
             let operator = CONFIG.opendal_operator_for_path_type(&PathType::Sends)?;
             operator.delete_with(&self.uuid).recursive(true).await.ok();
         }
+        SendAuthenticator::delete_by_send(&self.uuid, conn).await?;
 
         conn.run(move |conn| {
             diesel::delete(sends::table.filter(sends::uuid.eq(&self.uuid))).execute(conn).map_res("Error deleting send")

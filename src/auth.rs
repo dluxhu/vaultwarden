@@ -5,6 +5,7 @@ pub mod two_factor;
 pub mod send;
 pub type SendTokens = send::SendTokens;
 pub type SendHeaders = send::SendHeaders;
+pub type SendAuthenticatorHeaders = send::SendAuthenticatorHeaders;
 
 use std::{
     env,
@@ -60,6 +61,8 @@ static JWT_DELETE_ISSUER: LazyLock<String> = LazyLock::new(|| format!("{}|delete
 static JWT_VERIFYEMAIL_ISSUER: LazyLock<String> = LazyLock::new(|| format!("{}|verifyemail", CONFIG.domain_origin()));
 static JWT_ADMIN_ISSUER: LazyLock<String> = LazyLock::new(|| format!("{}|admin", CONFIG.domain_origin()));
 static JWT_SEND_ISSUER: LazyLock<String> = LazyLock::new(|| format!("{}|send", CONFIG.domain_origin()));
+static JWT_SEND_AUTHENTICATOR_ISSUER: LazyLock<String> =
+    LazyLock::new(|| format!("{}|send_authenticator", CONFIG.domain_origin()));
 static JWT_ORG_API_KEY_ISSUER: LazyLock<String> =
     LazyLock::new(|| format!("{}|api.organization", CONFIG.domain_origin()));
 static JWT_FILE_DOWNLOAD_ISSUER: LazyLock<String> =
@@ -178,6 +181,10 @@ pub fn decode_admin(token: &str) -> Result<BasicJwtClaims, Error> {
 
 pub fn decode_send(token: &str) -> Result<BasicJwtClaims, Error> {
     decode_jwt(token, JWT_SEND_ISSUER.to_string())
+}
+
+pub fn decode_send_authenticator(token: &str) -> Result<BasicJwtClaims, Error> {
+    decode_jwt(token, JWT_SEND_AUTHENTICATOR_ISSUER.to_string())
 }
 
 pub fn decode_api_org(token: &str) -> Result<OrgApiKeyLoginJwtClaims, Error> {

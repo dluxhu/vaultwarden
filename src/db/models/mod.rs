@@ -12,6 +12,7 @@ mod group;
 mod org_policy;
 mod organization;
 mod send;
+mod send_authenticator;
 mod sso_auth;
 mod two_factor;
 mod two_factor_duo_context;
@@ -44,6 +45,7 @@ pub use self::organization::{
     OrganizationApiKey, OrganizationId, custom_roles_enabled,
 };
 pub use self::send::{Send, SendAuthType, SendFileId, SendId, SendItemData, SendOTP, SendType};
+pub use self::send_authenticator::{PendingSendAuthenticator, SendAuthenticator};
 pub use self::sso_auth::{OIDCAuthenticatedUser, OIDCCodeResponseError, SsoAuth};
 pub use self::two_factor::{TwoFactor, TwoFactorType};
 pub use self::two_factor_duo_context::TwoFactorDuoContext;

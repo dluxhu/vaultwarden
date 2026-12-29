@@ -10,19 +10,32 @@ use crate::{
     crypto,
     db::{
         DbConn,
-        models::{SendAuthType, SendId, SendOTP},
+        models::{Send, SendAuthType, SendId, SendOTP},
     },
     error::{Error, ErrorKind},
     mail,
 };
 
-fn generate_send_access_claims(send_id: &SendId) -> BasicJwtClaims {
+pub fn generate_send_access_claims(send_id: &SendId) -> BasicJwtClaims {
     let time_now = Utc::now();
     BasicJwtClaims {
         nbf: time_now.timestamp(),
         exp: (time_now + TimeDelta::try_minutes(2).unwrap()).timestamp(),
         iss: auth::JWT_SEND_ISSUER.to_string(),
         sub: format!("{send_id}"),
+    }
+}
+
+/// For the authenticator codes of a Send. The access token is too short for them, and a Send that can be opened only once
+/// doesn't give another one.
+pub fn generate_send_authenticator_claims(send: &Send) -> BasicJwtClaims {
+    let time_now = Utc::now();
+    let send_end = send.expiration_date.map_or(send.deletion_date, |d| d.min(send.deletion_date)).and_utc();
+    BasicJwtClaims {
+        nbf: time_now.timestamp(),
+        exp: (time_now + TimeDelta::try_hours(1).unwrap()).min(send_end).timestamp(),
+        iss: auth::JWT_SEND_AUTHENTICATOR_ISSUER.to_string(),
+        sub: format!("{}", send.uuid),
     }
 }
 
@@ -201,6 +214,28 @@ impl<'r> FromRequest<'r> for SendHeaders {
 
         // Check JWT token is valid and get send_id
         let Ok(claims) = auth::decode_send(access_token) else {
+            err_handler!("Invalid claim")
+        };
+
+        Outcome::Success(Self {
+            send_id: claims.sub.into(),
+        })
+    }
+}
+
+pub struct SendAuthenticatorHeaders {
+    pub send_id: SendId,
+}
+
+#[rocket::async_trait]
+impl<'r> FromRequest<'r> for SendAuthenticatorHeaders {
+    type Error = &'static str;
+
+    async fn from_request(request: &'r Request<'_>) -> Outcome<Self, Self::Error> {
+        let Some(token) = request.headers().get_one("Authorization").and_then(|a| a.strip_prefix("Bearer ")) else {
+            err_handler!("No access token provided")
+        };
+        let Ok(claims) = auth::decode_send_authenticator(token) else {
             err_handler!("Invalid claim")
         };
 

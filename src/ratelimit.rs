@@ -2,7 +2,7 @@ use std::{net::IpAddr, num::NonZeroU32, sync::LazyLock, time::Duration};
 
 use governor::{Quota, RateLimiter, clock::DefaultClock, state::keyed::DashMapStateStore};
 
-use crate::{CONFIG, Error};
+use crate::{CONFIG, Error, db::models::SendId};
 
 type Limiter<T = IpAddr> = RateLimiter<T, DashMapStateStore<T>, DefaultClock>;
 
@@ -25,6 +25,12 @@ static LIMITER_UNAUTHENTICATED: LazyLock<Limiter> = LazyLock::new(|| {
     RateLimiter::keyed(
         Quota::with_period(seconds).expect("Non-zero unauthenticated ratelimit seconds").allow_burst(burst),
     )
+});
+
+/// Per Send and address. A page that shows a code for two minutes asks about five times.
+static LIMITER_SEND_AUTHENTICATOR: LazyLock<Limiter<(SendId, IpAddr)>> = LazyLock::new(|| {
+    let quota = Quota::with_period(Duration::from_secs(5)).expect("Non-zero send authenticator ratelimit seconds");
+    RateLimiter::keyed(quota.allow_burst(NonZeroU32::new(20).expect("Non-zero send authenticator ratelimit burst")))
 });
 
 pub fn check_limit_unauthenticated(ip: &IpAddr) -> Result<(), Error> {
@@ -50,6 +56,15 @@ pub fn check_limit_admin(ip: &IpAddr) -> Result<(), Error> {
         Ok(()) => Ok(()),
         Err(_e) => {
             err_code!("Too many admin requests", 429);
+        }
+    }
+}
+
+pub fn check_limit_send_authenticator(send_id: &SendId, ip: &IpAddr) -> Result<(), Error> {
+    match LIMITER_SEND_AUTHENTICATOR.check_key(&(send_id.clone(), *ip)) {
+        Ok(()) => Ok(()),
+        Err(_e) => {
+            err_code!("Too many requests", 429);
         }
     }
 }
