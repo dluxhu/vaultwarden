@@ -1,0 +1,107 @@
+name: Fork browser tests
+permissions: {}
+
+# Part of fork-release.yml. Started by hand, it tests the image that another run of that workflow built.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version of the image
+        required: true
+        type: string
+      old-version:
+        description: The upstream release to update from
+        required: true
+        type: string
+      run-id:
+        description: The run of fork-release.yml that built the image
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      version:
+        description: The version of the image
+        required: true
+        type: string
+      old-version:
+        description: The upstream release to update from
+        required: true
+        type: string
+      run-id:
+        description: The run of fork-release.yml that built the image
+        required: true
+        type: string
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  browser:
+    name: Update and browser tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      actions: read # Reads the image of the run
+      contents: read
+    services:
+      postgresql:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: warden
+          POSTGRES_PASSWORD: warden
+          POSTGRES_DB: warden
+        ports: ["5433:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 30
+    defaults:
+      run:
+        working-directory: playwright
+    env:
+      OLD_IMAGE: docker.io/vaultwarden/server:${{ inputs.old-version }}-alpine
+      VERSION: ${{ inputs.version }}
+      NEW_IMAGE: ghcr.io/dluxhu/vaultwarden:${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: playwright/package-lock.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+          path: playwright
+          run-id: ${{ inputs.run-id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up
+        run: |
+          docker pull --quiet "${OLD_IMAGE}" &
+          npm ci
+          npx playwright install --with-deps --only-shell chromium
+          docker load --input image.tar
+          mkdir ssl
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext subjectAltName=IP:127.0.0.1 \
+            -keyout ssl/localhost.key -out ssl/localhost.crt
+          chmod a+r ssl/*
+          wait
+      - name: Test
+        run: npx playwright test --config fork/playwright.config.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: screenshots
+          path: playwright/screenshots
+          retention-days: 7
+      - name: Server log
+        if: ${{ failure() }}
+        run: docker logs vaultwarden 2>&1 | tail -n 200
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() }}
+        with:
+          name: browser-report
+          path: |
+            playwright/playwright-report
+            playwright/test-results
+          retention-days: 7

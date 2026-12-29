@@ -8,8 +8,6 @@ export default defineConfig({
     testDir: '.',
     workers: 1,
     forbidOnly: true,
-    // A failed test leaves accounts and Sends that the next one depends on
-    maxFailures: 1,
     reporter: [['list'], ['html', { open: 'never', outputFolder: '../playwright-report' }]],
     outputDir: '../test-results',
     timeout: 300_000,

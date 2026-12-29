@@ -1,6 +1,6 @@
 /**
  * The browser run of a release: updates a server with data to the new image, then goes through Item Sends with an
- * authenticator. Runs from ../ with NEW_IMAGE, OLD_IMAGE and VERSION set, see .github/workflows/fork-release.yml.
+ * authenticator. Runs from ../ with NEW_IMAGE, OLD_IMAGE and VERSION set, see .github/workflows/fork-browser.yml.
  */
 import { test, expect, type Browser, type Page } from '@playwright/test';
 import { MailDev } from 'maildev';
@@ -97,8 +97,15 @@ async function query(sql: string, ...params: unknown[]): Promise<any[]> {
 
 async function createLogin(page: Page, name: string, totp?: string, onlyTotp = false) {
     await test.step(`Create the login ${name}`, async () => {
-        await page.getByRole('button', { name: /^(Add|New) item$/ }).click();
-        await page.getByRole('textbox', { name: 'Item name * (required)' }).fill(name);
+        // An empty vault opens the form at once, otherwise there is a menu
+        const login = page.getByRole('menuitem', { name: 'Login', exact: true });
+        const itemName = page.getByRole('textbox', { name: 'Item name * (required)' });
+        await page.getByRole('button', { name: /^(Add|Add item|New item)$/ }).first().click();
+        await expect(login.or(itemName)).toBeVisible();
+        if (await login.isVisible()) {
+            await login.click();
+        }
+        await itemName.fill(name);
         if (!onlyTotp) {
             await page.getByRole('textbox', { name: 'Username' }).fill('someone');
             await page.getByRole('textbox', { name: 'Password' }).fill('Entry password');
