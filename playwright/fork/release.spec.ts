@@ -5,7 +5,6 @@
 import { test, expect, type Browser, type Page } from '@playwright/test';
 import { MailDev } from 'maildev';
 import { execFileSync } from 'node:child_process';
-import { createDecipheriv, createHmac, hkdfSync } from 'node:crypto';
 import * as OTPAuth from 'otpauth';
 import { Client } from 'pg';
 
@@ -144,6 +143,15 @@ async function share(page: Page, name: string, oneTime = false): Promise<string>
 async function openAsRecipient(browser: Browser, url: string): Promise<Page> {
     return await test.step('Open the link as the recipient', async () => {
         const page = await (await browser.newContext()).newPage();
+        await page.addInitScript(() => {
+            const texts: string[] = ((window as any).decodedTexts = []);
+            const decode = TextDecoder.prototype.decode;
+            TextDecoder.prototype.decode = function (...args) {
+                const text = decode.apply(this, args);
+                texts.push(text);
+                return text;
+            };
+        });
         const mails = mailserver.buffer(RECIPIENT);
         await page.goto(url, { waitUntil: 'domcontentloaded' });
         await expect(page.getByRole('heading', { name: 'Verify your email to view' })).toBeVisible();
@@ -157,18 +165,18 @@ async function openAsRecipient(browser: Browser, url: string): Promise<Page> {
     });
 }
 
-/** The id and the item of a link, decrypted with the key in the link like the recipient's browser does. */
-async function openSealed(url: string): Promise<{ id: string; item: any }> {
-    const [accessId, key] = url.split('/').slice(-2);
-    const id = Buffer.from(accessId, 'base64url').toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
-    const [send] = await query('SELECT data FROM sends WHERE uuid = $1', id);
-    const sealed: string = JSON.parse(send.data).data;
-    expect(sealed.slice(0, 2)).toBe('2.');
-    const [iv, data, mac] = sealed.slice(2).split('|').map((part) => Buffer.from(part, 'base64'));
-    const keys = Buffer.from(hkdfSync('sha256', Buffer.from(key, 'base64url'), 'bitwarden-send', 'send', 64));
-    expect(createHmac('sha256', keys.subarray(32)).update(iv).update(data).digest().equals(mac)).toBe(true);
-    const decipher = createDecipheriv('aes-256-cbc', keys.subarray(0, 32), iv);
-    return { id, item: JSON.parse(Buffer.concat([decipher.update(data), decipher.final()]).toString()) };
+function sendId(url: string): string {
+    const [accessId] = url.split('/').slice(-2);
+    return Buffer.from(accessId, 'base64url').toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
+}
+
+/** Every text that the page got from the SDK, which decrypts the shared item. */
+const decrypted = (page: Page): Promise<string[]> => page.evaluate(() => (window as any).decodedTexts);
+
+/** The key that the page sends for a code, from its next request. */
+async function nextKey(page: Page): Promise<string> {
+    const request = await page.waitForRequest((request) => request.url().endsWith('/api/sends/access/authenticator'));
+    return request.postDataJSON().key;
 }
 
 const codeField = (page: Page) => page.getByTestId('send-authenticator-code');
@@ -255,12 +263,7 @@ for (const [version, { user, refusal, totp, otp }] of Object.entries(accounts)) 
         await createLogin(page, 'With authenticator', totp);
         const url = await share(page, 'With authenticator', true);
 
-        const { id, item } = await openSealed(url);
-        const key = item.fields.find((field: any) => field.name === FIELD).value;
-        [otp.secret.base32, key].forEach((secret) => secrets.add(secret));
-        expect(JSON.stringify(item)).not.toContain(otp.secret.base32);
-        expect(item.login.password).toBe('Entry password');
-        expect(await query('SELECT 1 FROM sends_authenticator WHERE send_uuid = $1', id)).toHaveLength(1);
+        expect(await query('SELECT 1 FROM sends_authenticator WHERE send_uuid = $1', sendId(url))).toHaveLength(1);
         expect(await query('SELECT 1 FROM sends_authenticator_pending')).toHaveLength(0);
 
         const recipient = await openAsRecipient(browser, url);
@@ -273,6 +276,9 @@ for (const [version, { user, refusal, totp, otp }] of Object.entries(accounts)) 
             }
         });
         await expect(codeField(recipient)).toHaveValue(HIDDEN);
+        const texts = await decrypted(recipient);
+        expect(texts).toEqual(expect.arrayContaining(['Entry password', FIELD]));
+        expect(texts.join('\n').toUpperCase()).not.toContain(otp.secret.base32);
         await expect(recipient.getByText(FIELD)).toHaveCount(0);
         await expect(recipient.getByText('Authenticator key')).toHaveCount(0);
         expect(codeRequests).toHaveLength(0);
@@ -285,7 +291,9 @@ for (const [version, { user, refusal, totp, otp }] of Object.entries(accounts)) 
         });
 
         await test.step('Reveal, refresh and hide', async () => {
-            await toggle(recipient).click();
+            const [key] = await Promise.all([nextKey(recipient), toggle(recipient).click()]);
+            expect(texts).toContain(key);
+            [otp.secret.base32, key].forEach((secret) => secrets.add(secret));
             const first = await expectCode(recipient, otp);
             await expect(recipient.getByTestId('send-authenticator-remaining')).toBeVisible();
             await screenshots(recipient, `${version}-revealed`);
@@ -314,11 +322,10 @@ for (const [version, { user, refusal, totp, otp }] of Object.entries(accounts)) 
     test(`${version}: deleting a link stops the codes that are shown`, async ({ browser, page }) => {
         await logUser(test, page, user);
         const url = await share(page, 'With authenticator');
-        const { id, item } = await openSealed(url);
-        secrets.add(item.fields.find((field: any) => field.name === FIELD).value);
-
+        const id = sendId(url);
         const recipient = await openAsRecipient(browser, url);
-        await toggle(recipient).click();
+        const [key] = await Promise.all([nextKey(recipient), toggle(recipient).click()]);
+        secrets.add(key);
         await expectCode(recipient, otp);
 
         await page.locator(`#share-item-form_button_delete-link-${id}`).click();
