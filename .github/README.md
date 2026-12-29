@@ -35,6 +35,8 @@ DELETE FROM sends WHERE atype = 2;
 
 The official version can't handle them: its Send page stays empty for an account that has one, and a mobile app may fail to sync.
 
+Do the same if you keep this image but remove the setting: a user with a hidden shared entry can't rotate the account's encryption key until the entry is deleted, at the latest 31 days after it was shared.
+
 Each release is tested this way on PostgreSQL 17, with accounts, entries, attachments, an organization and text Sends.
 
 ## Maintenance
