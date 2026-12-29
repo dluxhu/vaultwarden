@@ -43,6 +43,7 @@ jobs:
       commit: ${{ steps.plan.outputs.commit }}
       web-vault-version: ${{ steps.plan.outputs.web-vault-version }}
       old-version: ${{ steps.plan.outputs.old-version }}
+      official-version: ${{ steps.plan.outputs.official-version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -66,6 +67,7 @@ jobs:
           {
             echo "commit=${commit}"
             echo "old-version=${old}"
+            echo "official-version=${VERSION%-dlux.*}"
             sed -n 's/^vault_version: "v\(.*\)"$/web-vault-version=\1/p' docker/DockerSettings.yaml
           } | tee -a "${GITHUB_OUTPUT}"
 
@@ -193,6 +195,7 @@ jobs:
     with:
       version: ${{ inputs.version }}
       old-version: ${{ needs.plan.outputs.old-version }}
+      official-version: ${{ needs.plan.outputs.official-version }}
       run-id: ${{ github.run_id }}
 
   publish:

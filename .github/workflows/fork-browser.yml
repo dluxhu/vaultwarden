@@ -13,6 +13,10 @@ on:
         description: The upstream release to update from
         required: true
         type: string
+      official-version:
+        description: The upstream release that the image is based on
+        required: true
+        type: string
       run-id:
         description: The run of fork-release.yml that built the image
         required: true
@@ -27,6 +31,10 @@ on:
         description: The upstream release to update from
         required: true
         type: string
+      official-version:
+        description: The upstream release that the image is based on
+        required: true
+        type: string
       run-id:
         description: The run of fork-release.yml that built the image
         required: true
@@ -37,8 +45,13 @@ defaults:
     shell: bash
 
 jobs:
-  browser:
-    name: Update and browser tests
+  # Sharing entries, and switching from the official image and back
+  fork:
+    name: Tests of the fork, ${{ matrix.test }}
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [release, official]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -59,6 +72,7 @@ jobs:
     env:
       OLD_IMAGE: docker.io/vaultwarden/server:${{ inputs.old-version }}-alpine
       VERSION: ${{ inputs.version }}
+      OFFICIAL_IMAGE: docker.io/vaultwarden/server:${{ inputs.official-version }}-alpine
       NEW_IMAGE: ghcr.io/dluxhu/vaultwarden:${{ inputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -78,6 +92,7 @@ jobs:
       - name: Set up
         run: |
           docker pull --quiet "${OLD_IMAGE}" &
+          docker pull --quiet "${OFFICIAL_IMAGE}" &
           npm ci
           npx playwright install --with-deps --only-shell chromium
           docker load --input image.tar
@@ -87,11 +102,13 @@ jobs:
           chmod a+r ssl/*
           wait
       - name: Test
-        run: npx playwright test --config fork/playwright.config.ts
+        env:
+          TEST: ${{ matrix.test }}
+        run: npx playwright test --config fork/playwright.config.ts "${TEST}.spec.ts"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: screenshots
+          name: screenshots-${{ matrix.test }}
           path: playwright/screenshots
           retention-days: 7
       - name: Server log
@@ -100,8 +117,64 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ failure() }}
         with:
-          name: browser-report
+          name: report-${{ matrix.test }}
           path: |
             playwright/playwright-report
             playwright/test-results
+          retention-days: 7
+
+  # Without any setting of ours, both images have to pass the same tests
+  upstream:
+    name: Tests of upstream, ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [official, ours]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: read # Reads the image of the run
+      contents: read
+    defaults:
+      run:
+        working-directory: playwright
+    env:
+      IMAGE: >-
+        ${{ matrix.image == 'ours' && format('ghcr.io/dluxhu/vaultwarden:{0}', inputs.version)
+        || format('docker.io/vaultwarden/server:{0}-alpine', inputs.official-version) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: playwright/package-lock.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ matrix.image == 'ours' }}
+        with:
+          name: image
+          path: playwright
+          run-id: ${{ inputs.run-id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up
+        run: |
+          npm ci
+          npx playwright install --with-deps firefox
+          if [[ -f image.tar ]]; then docker load --input image.tar; else docker pull --quiet "${IMAGE}"; fi
+          docker pull --quiet postgres:17-alpine
+          mkdir ssl
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext subjectAltName=IP:127.0.0.1 \
+            -keyout ssl/localhost.key -out ssl/localhost.crt
+          chmod a+r ssl/*
+          cp fork/compose.override.yml docker-compose.override.yml
+          echo "TEST_IMAGE=${IMAGE}" >> test.env
+      - name: Test
+        run: npx playwright test --config fork/upstream.config.ts --project postgres
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() }}
+        with:
+          name: report-upstream-${{ matrix.image }}
+          path: playwright/playwright-report
           retention-days: 7
