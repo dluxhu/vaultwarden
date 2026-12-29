@@ -1,0 +1,90 @@
+name: Fork CI
+permissions: {}
+
+# Upstream's build.yml checks each patch branch on its own. This also runs the Send tests on PostgreSQL and MariaDB,
+# and has caches. Start it with: gh workflow run fork-ci.yml -f ref=<branch>
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: The branch, tag or commit to test
+        required: true
+  workflow_call:
+    inputs:
+      ref:
+        description: The branch, tag or commit to test
+        required: true
+        type: string
+
+concurrency:
+  group: fork-ci-${{ inputs.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RUSTFLAGS: "-Dwarnings"
+  FEATURES: sqlite,mysql,postgresql,enable_mimalloc,s3,unsafe_test_mode
+
+jobs:
+  lint:
+    name: Format and clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: $/.github/actions/rust-setup
+        with:
+          cache-key: lint
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy --profile ci --workspace --all-targets --features "${FEATURES}"
+
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    services:
+      postgresql:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 30
+      mariadb:
+        image: mariadb:11.8
+        env:
+          MARIADB_ROOT_PASSWORD: test
+        ports: ["3306:3306"]
+        options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: $/.github/actions/rust-setup
+        with:
+          cache-key: test
+      - name: All tests, on SQLite
+        run: cargo test --profile ci --features "${FEATURES}"
+      - name: The Send tests, on PostgreSQL
+        if: ${{ !cancelled() }}
+        env:
+          TEST_DATABASE_SERVER: postgresql://postgres:test@127.0.0.1:5432
+        run: cargo test --profile ci --features "${FEATURES}" send -- --test-threads 4
+      - name: The Send tests, on MariaDB
+        if: ${{ !cancelled() }}
+        env:
+          TEST_DATABASE_SERVER: mysql://root:test@127.0.0.1:3306
+        run: cargo test --profile ci --features "${FEATURES}" send -- --test-threads 4

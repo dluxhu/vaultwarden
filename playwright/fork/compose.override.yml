@@ -1,0 +1,15 @@
+# Copied to ../docker-compose.override.yml, so that upstream's browser tests run on ${TEST_IMAGE}
+services:
+  Vaultwarden:
+    image: ${TEST_IMAGE}
+    build: !reset null
+    depends_on: !reset null
+    volumes:
+      # A finished image doesn't start with an anonymous volume
+      - data:/data
+      - ./ssl:/data/ssl:ro
+  Postgres:
+    image: postgres:17-alpine
+
+volumes:
+  data:
