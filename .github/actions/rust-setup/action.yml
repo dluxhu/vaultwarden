@@ -1,0 +1,30 @@
+name: Rust setup
+description: Install the database libraries and the pinned Rust toolchain, and restore the build cache
+
+inputs:
+  cache-key:
+    description: Separates the caches of jobs that build with different options
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # The same as in build.yml, which explains the MySQL variables
+    - name: Install dependencies
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends build-essential libmariadb-dev-compat libpq-dev libssl-dev pkg-config
+        {
+          echo "MYSQLCLIENT_NO_PKG_CONFIG=1"
+          echo "LIBMARIADB_NO_PKG_CONFIG=1"
+          echo "MYSQLCLIENT_LIB_DIR=$(pkg-config --variable=libdir mysqlclient)"
+          echo "MYSQLCLIENT_VERSION=$(pkg-config --modversion mysqlclient)"
+        } >> "${GITHUB_ENV}"
+        rustup toolchain install --no-self-update
+
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        prefix-key: fork-rust
+        shared-key: ${{ inputs.cache-key }}
+        cache-on-failure: true
