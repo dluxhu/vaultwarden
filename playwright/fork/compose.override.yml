@@ -5,6 +5,11 @@ services:
     build: !reset null
     depends_on: !reset null
     volumes:
+      # A finished image doesn't start with an anonymous volume
+      - data:/data
       - ./ssl:/data/ssl:ro
   Postgres:
     image: postgres:17-alpine
+
+volumes:
+  data:
