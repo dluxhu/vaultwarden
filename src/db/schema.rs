@@ -174,6 +174,23 @@ table! {
 }
 
 table! {
+    sends_authenticator (send_uuid) {
+        send_uuid -> Text,
+        secret -> Binary,
+    }
+}
+
+table! {
+    sends_authenticator_pending (user_uuid, device_uuid, item_uuid) {
+        user_uuid -> Text,
+        device_uuid -> Text,
+        item_uuid -> Text,
+        secret -> Nullable<Binary>,
+        expiration_date -> Timestamp,
+    }
+}
+
+table! {
     twofactor (uuid) {
         uuid -> Text,
         user_uuid -> Text,

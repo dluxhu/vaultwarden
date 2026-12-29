@@ -61,6 +61,7 @@ mod ratelimit;
 mod sso;
 mod sso_client;
 mod storage;
+mod totp;
 mod util;
 
 use crate::api::{

@@ -615,27 +615,64 @@ mod postgresql_migrations {
 /// A throwaway SQLite database with the real schema, for tests that need to run queries.
 #[cfg(all(test, sqlite))]
 pub mod test_db {
-    use super::{DbConn, DbConnManager, sqlite_migrations::MIGRATIONS};
+    use super::{DbConn, DbConnManager, DbPool, sqlite_migrations::MIGRATIONS};
     use diesel::{Connection, connection::SimpleConnection, r2d2::Pool, sqlite::SqliteConnection};
     use diesel_migrations::MigrationHarness;
     use std::sync::{Arc, atomic::AtomicBool};
-    use tokio::sync::Mutex;
+    use tokio::sync::{Mutex, Semaphore};
 
     pub struct TestDb {
         pool: Pool<DbConnManager>,
         // Keep the named in-memory database alive across pooled connections.
-        _keeper: SqliteConnection,
+        _keeper: Option<SqliteConnection>,
     }
 
     impl TestDb {
         fn new() -> Self {
+            if let Ok(server) = std::env::var("TEST_DATABASE_SERVER") {
+                return Self::on_server(&server);
+            }
             let url = format!("sqlite://{}?mode=memory&cache=shared", crate::util::get_uuid());
             let mut keeper = SqliteConnection::establish(&url).unwrap();
             keeper.run_pending_migrations(MIGRATIONS).unwrap();
-            let pool = Pool::builder().max_size(2).build(DbConnManager::new(&url)).unwrap();
+            let pool = Pool::builder().max_size(5).build(DbConnManager::new(&url)).unwrap();
             Self {
                 pool,
-                _keeper: keeper,
+                _keeper: Some(keeper),
+            }
+        }
+
+        /// A new database on a PostgreSQL or MySQL server, given as a URL without a database.
+        fn on_server(server: &str) -> Self {
+            let is_postgresql = server.starts_with("postgres");
+            let system = if is_postgresql {
+                "postgres"
+            } else {
+                "mysql"
+            };
+            let name = format!("test_{}", crate::util::get_uuid().replace('-', ""));
+            let mut admin = DbConnManager::new(&format!("{server}/{system}")).establish_connection().unwrap();
+            admin.batch_execute(&format!("CREATE DATABASE {name}")).unwrap();
+
+            let url = format!("{server}/{name}");
+            #[cfg(postgresql)]
+            if is_postgresql {
+                super::postgresql_migrations::run_migrations(&url).unwrap();
+            }
+            #[cfg(mysql)]
+            if !is_postgresql {
+                super::mysql_migrations::run_migrations(&url).unwrap();
+            }
+            Self {
+                pool: Pool::builder().max_size(5).min_idle(Some(1)).build(DbConnManager::new(&url)).unwrap(),
+                _keeper: None,
+            }
+        }
+
+        pub fn pool(&self) -> DbPool {
+            DbPool {
+                pool: Some(self.pool.clone()),
+                semaphore: Arc::new(Semaphore::new(4)),
             }
         }
 
@@ -651,11 +688,16 @@ pub mod test_db {
 
     // CONFIG must initialize in a child process: the DNS bootstrap test needs it uninitialized.
     pub fn run(test: impl AsyncFnOnce(&TestDb)) {
+        run_with_env(&[], test);
+    }
+
+    pub fn run_with_env(env: &[(&str, &str)], test: impl AsyncFnOnce(&TestDb)) {
         if std::env::var_os("VAULTWARDEN_ISOLATED_CONFIG_TEST").is_none() {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
                 .env("VAULTWARDEN_ISOLATED_CONFIG_TEST", "1")
                 .env("DATABASE_URL", "sqlite://:memory:")
+                .env("RSA_KEY_FILENAME", std::env::temp_dir().join(crate::util::get_uuid()))
                 .env("EXPERIMENTAL_CLIENT_FEATURE_FLAGS", "pm-34203-temporary-item-sharing")
                 // Keep a local `.env` out of the tests, such as SMTP settings that would send mail
                 .env(
@@ -666,6 +708,7 @@ pub mod test_db {
                         "/dev/null"
                     },
                 )
+                .envs(env.iter().copied())
                 .output()
                 .unwrap();
             assert!(

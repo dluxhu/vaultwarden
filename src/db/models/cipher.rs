@@ -602,6 +602,18 @@ impl Cipher {
         }
     }
 
+    /// Whether this is a login with an authenticator secret. `None` if the server can't tell, as in a blob.
+    pub fn has_authenticator(&self) -> Option<bool> {
+        const LOGIN: i32 = 1;
+
+        if self.atype != LOGIN {
+            return Some(false);
+        }
+        let data = serde_json::from_str::<Value>(&self.data).ok().filter(|data| !is_blob_value(data))?;
+        let data = convert_json_key_lcase_first(data);
+        Some(data.get("totp").is_some_and(|totp| !totp.is_null() && totp != ""))
+    }
+
     pub async fn delete(&self, conn: &DbConn) -> EmptyResult {
         self.update_users_revision(conn).await;
 

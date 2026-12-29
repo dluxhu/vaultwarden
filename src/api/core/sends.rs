@@ -10,20 +10,24 @@ use serde_json::Value;
 
 use crate::{
     CONFIG,
-    api::{ApiResult, EmptyResult, JsonResult, Notify, UpdateType, core::log_send_event},
+    api::{
+        ApiResult, EmptyResult, JsonResult, Notify, UpdateType,
+        core::{log_send_event, send_authenticator::find_pending_authenticator},
+    },
     auth::{ClientHeaders, Headers, Host, SendHeaders},
     config::{PathType, item_sharing_enabled},
     db::{
         DbConn, DbPool,
         models::{
-            Cipher, CipherAccessScope, CipherId, Device, DeviceType, EventType, OrgPolicy, Send, SendAuthType,
-            SendFileId, SendId, SendItemData, SendType, UserId,
+            Cipher, CipherAccessScope, CipherId, Device, DeviceType, EventType, OrgPolicy, PendingSendAuthenticator,
+            Send, SendAuthType, SendFileId, SendId, SendItemData, SendType, UserId,
         },
     },
+    ratelimit,
     util::{NumberOrString, save_temp_file},
 };
 
-const SEND_INACCESSIBLE_MSG: &str = "Send does not exist or is no longer available";
+pub(super) const SEND_INACCESSIBLE_MSG: &str = "Send does not exist or is no longer available";
 static ANON_PUSH_DEVICE: LazyLock<Device> = LazyLock::new(|| {
     let dt = DateTime::UNIX_EPOCH.naive_utc();
     Device {
@@ -65,6 +69,9 @@ pub fn routes() -> Vec<rocket::Route> {
 pub async fn purge_sends(pool: DbPool) {
     debug!("Purging sends");
     if let Ok(conn) = pool.get().await {
+        PendingSendAuthenticator::delete_expired(&conn).await.ok();
+        ratelimit::clean_up_send_authenticator();
+
         // Like upstream's `DeleteSendsJob`, the deletions are logged, as done by the server
         let mut sends = Send::find_by_past_deletion_date(&conn).await;
         for send in Send::find_by_deleted_item(&conn).await {
@@ -231,8 +238,6 @@ async fn check_item_send(
     user_id: &UserId,
     conn: &DbConn,
 ) -> EmptyResult {
-    const SSH_KEY: i32 = 5;
-
     if send.atype != SendType::Item as i32 {
         return Ok(());
     }
@@ -250,7 +255,15 @@ async fn check_item_send(
     if stored_item_id.as_ref() == Some(&item_id) {
         return Ok(());
     }
-    let Some(cipher) = Cipher::find_by_uuid(&item_id, conn).await else {
+    find_shareable_item(&item_id, user_id, conn).await?;
+    Ok(())
+}
+
+/// The item, if the user may share it through an Item Send.
+pub(super) async fn find_shareable_item(item_id: &CipherId, user_id: &UserId, conn: &DbConn) -> ApiResult<Cipher> {
+    const SSH_KEY: i32 = 5;
+
+    let Some(cipher) = Cipher::find_by_uuid(item_id, conn).await else {
         err!("Item not found.")
     };
     // Neither read-only nor with hidden passwords. Always the case for the user's own items.
@@ -265,7 +278,7 @@ async fn check_item_send(
     {
         err!("Item not found.")
     }
-    Ok(())
+    Ok(cipher)
 }
 
 fn create_send(data: SendData, user_id: UserId) -> ApiResult<Send> {
@@ -351,7 +364,8 @@ async fn post_send(data: Json<SendData>, headers: Headers, conn: DbConn, nt: Not
     let mut send = create_send(data, headers.user.uuid.clone())?;
     check_item_send(&send, None, &headers.user.uuid, &conn).await?;
     enforce_send_policy(&send, &headers, &conn).await?;
-    send.save(&conn).await?;
+    let authenticator = find_pending_authenticator(&send, &headers, &conn).await?;
+    send.save_with_authenticator(authenticator, &conn).await?;
     nt.send_send_update(
         UpdateType::SyncSendCreate,
         &send,
@@ -732,9 +746,16 @@ async fn update_send_from_data(
         }
     }
 
+    // An edit of the same item starts from the copy in the Send, which has no authenticator secret
+    let same_item = send.item_id() == stored_item_id;
     check_item_send(send, stored_item_id, &headers.user.uuid, conn).await?;
     enforce_send_policy(send, headers, conn).await?;
-    send.save(conn).await?;
+    if same_item {
+        send.save(conn).await?;
+    } else {
+        let authenticator = find_pending_authenticator(send, headers, conn).await?;
+        send.save_with_authenticator(authenticator, conn).await?;
+    }
     if ut != UpdateType::None {
         nt.send_send_update(ut, send, &send.update_users_revision(conn).await, &headers.device, conn).await;
     }
