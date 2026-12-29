@@ -169,6 +169,8 @@ jobs:
             -keyout ssl/localhost.key -out ssl/localhost.crt
           chmod a+r ssl/*
           cp fork/compose.override.yml docker-compose.override.yml
+          # Only test builds accept these
+          sed -i -E '/^(PASSWORD_ITERATIONS|CLIENT_KDF_ITER)=/d' test.env
           echo "TEST_IMAGE=${IMAGE}" >> test.env
       - name: Test
         run: npx playwright test --config fork/upstream.config.ts --project postgres

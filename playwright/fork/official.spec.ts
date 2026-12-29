@@ -83,6 +83,12 @@ async function switchTo(browser: Browser, image: string, env = {}) {
     return added;
 }
 
+/** A tooltip can cover the button, so this doesn't click with the mouse. */
+async function closeDialog(page: Page) {
+    await page.getByTestId('bit-dialog-dismiss').dispatchEvent('click');
+    await expect(page.getByTestId('bit-dialog-dismiss')).toHaveCount(0);
+}
+
 async function openAttachments(page: Page, name: string) {
     await page.getByRole('row').filter({ hasText: name }).getByLabel('Options').click();
     await page.getByRole('menuitem', { name: 'Attachments' }).click();
@@ -117,13 +123,13 @@ async function expectData(browser: Browser, page: Page) {
                 await page.getByTestId('copy-password').click();
                 await utils.checkNotification(page, 'Password copied');
                 expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('Entry password');
-                await page.getByRole('button', { name: 'Close' }).click();
+                await closeDialog(page);
                 if (!name.startsWith('Shared')) {
                     await openAttachments(page, name);
                     const download = page.waitForEvent('download');
                     await page.getByRole('button', { name: 'Download notes.txt' }).click();
                     expect(readFileSync(await (await download).path(), 'utf8')).toBe(`Attachment of ${name}`);
-                    await page.getByRole('button', { name: 'Close' }).first().click();
+                    await closeDialog(page);
                 }
             }
         });
