@@ -87,7 +87,7 @@ export async function createLogin(page: Page, name: string, totp?: string, optio
         await itemName.fill(name);
         if (options.owner) {
             await page.locator('bit-select[formcontrolname="organizationId"]').getByRole('combobox').click();
-            await page.getByRole('option', { name: options.owner }).click();
+            await page.getByRole('option', { name: options.owner, exact: true }).click();
         }
         if (!options.onlyTotp) {
             await page.getByRole('textbox', { name: 'Username' }).fill('someone');
